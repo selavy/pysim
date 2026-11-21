@@ -1,4 +1,4 @@
 # cython: language_level=3
 
-cdef api long long kernel(long long a, long long b) noexcept:
+cdef public long long kernel_sub(long long a, long long b) noexcept nogil:
     return a - b

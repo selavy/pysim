@@ -1,7 +1,7 @@
 pysim
 =====
 
-Generates two lists of random integers, loads a kernel written in Cython, runs
+Generates two lists of random integers, picks a kernel written in Cython, runs
 it on each zipped pair ``(a[i], b[i])``, and prints the sum of the results
 (starting from 0).
 
@@ -16,12 +16,17 @@ Kernel     Source                  Computes
 
 ``add`` is the default.
 
+The kernels are compiled into the ``pysim`` executable, and the build uses
+``-O3`` with link-time optimization, so the kernel is inlined into the summing
+loop (and the loop is vectorized) rather than called once per element.
+
 Requirements
 ------------
 
 - CMake (>= 3.18)
 - GCC 12 (``gcc-12`` / ``g++-12``)
-- Python 3 with development headers (used to embed Python at runtime)
+- Python 3 with development headers (Cython-generated code needs the Python
+  runtime, which ``pysim`` embeds)
 - Cython (build time only)
 
 On macOS with Homebrew::
@@ -44,13 +49,17 @@ Building
              -DCMAKE_CXX_COMPILER=g++-12 \
              -DPython3_EXECUTABLE=$PWD/.venv/bin/python
 
+   The build type defaults to ``Release`` (``-O3``). Pass
+   ``-DCMAKE_BUILD_TYPE=Debug`` for an unoptimized build. If the compiler
+   doesn't support link-time optimization, CMake prints a warning and the build
+   still works, but the kernels won't be inlined.
+
 3. Build::
 
        cmake --build build
 
-   This produces the ``build/pysim`` executable and the compiled kernel modules
-   in ``build/kernels/`` (for example ``add.cpython-314-darwin.so`` and
-   ``sub.cpython-314-darwin.so``).
+   This produces the ``build/pysim`` executable with every kernel compiled in.
+   The C code and headers Cython generates go in ``build/cython/``.
 
 After editing ``src/main.cpp`` or a ``.pyx`` kernel, rerun step 3. To start
 over from scratch, delete ``build/`` and repeat steps 2 and 3.
@@ -63,7 +72,6 @@ Running
     ./build/pysim [kernel] [count]
 
 - ``kernel``: name of the kernel to run, ``add`` or ``sub`` (default ``add``).
-  Any other compiled kernel module on the search path also works.
 - ``count``: number of elements in each random list (default ``10``).
 
 ``./build/pysim --help`` prints the usage.
@@ -86,25 +94,22 @@ Run the ``a + b`` kernel on 5-element lists::
 
     ./build/pysim add 5
 
-If the kernel can't be found, or its ``kernel`` function has the wrong
-signature, ``pysim`` prints the error and the usage, and exits with status 1.
+An unknown kernel name prints an error and the usage, and exits with
+status 1.
 
 Writing a kernel
 ----------------
 
-A kernel is any Cython module that exports a function named ``kernel`` with
-this signature using ``cdef api``. The module's name is what you pass on the
-command line::
+1. Create ``kernels/<name>.pyx`` defining a ``cdef public`` function named
+   ``kernel_<name>`` with this signature::
 
-    cdef api long long kernel(long long a, long long b) noexcept:
-        return a + b
+       cdef public long long kernel_mul(long long a, long long b) noexcept nogil:
+           return a * b
 
-``pysim`` imports the module through embedded Python and fetches the raw C
-function pointer from the module's ``__pyx_capi__`` table, so each call runs as
-plain C with no Python overhead. A kernel with the wrong signature is rejected
-at load time.
+2. Add the name to ``PYSIM_KERNELS`` in ``CMakeLists.txt``::
 
-To add a kernel to the build, put ``kernels/<name>.pyx`` in place and add
-``add_cython_kernel(<name>)`` to ``CMakeLists.txt``. Modules are found in
-``build/kernels``, the current directory, and ``PYTHONPATH``, so a kernel built
-elsewhere can be used without rebuilding ``pysim``.
+       set(PYSIM_KERNELS add sub mul)
+
+3. Rebuild with ``cmake --build build``. CMake regenerates the kernel table,
+   so ``main.cpp`` needs no changes, and the new kernel can be run with
+   ``./build/pysim mul``.

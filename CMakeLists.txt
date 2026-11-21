@@ -4,7 +4,19 @@ project(pysim LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Python3 REQUIRED COMPONENTS Interpreter Development.Module Development.Embed)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+# Kernels live in a different translation unit from the loop that calls them,
+# so inlining them requires link-time optimization.
+include(CheckIPOSupported)
+check_ipo_supported(RESULT PYSIM_LTO OUTPUT _lto_error LANGUAGES C CXX)
+if(NOT PYSIM_LTO)
+  message(WARNING "Link-time optimization unavailable; kernels will not be inlined:\n${_lto_error}")
+endif()
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter Development.Embed)
 
 # Cython is needed only at build time to translate kernels to C.
 execute_process(
@@ -16,26 +28,41 @@ if(_cython_missing)
     "or pass -DPython3_EXECUTABLE=<python with cython>.")
 endif()
 
-set(KERNEL_DIR ${CMAKE_BINARY_DIR}/kernels)
+# Each name builds kernels/<name>.pyx, which must define kernel_<name>.
+set(PYSIM_KERNELS add sub)
 
-# add_cython_kernel(<name>): builds kernels/<name>.pyx into an importable module.
-function(add_cython_kernel name)
+set(CYTHON_OUT ${CMAKE_BINARY_DIR}/cython)
+set(kernel_sources)
+set(kernel_includes)
+set(kernel_entries)
+foreach(name IN LISTS PYSIM_KERNELS)
   set(pyx ${CMAKE_SOURCE_DIR}/kernels/${name}.pyx)
-  set(c_src ${CMAKE_BINARY_DIR}/cython/${name}.c)
   add_custom_command(
-    OUTPUT ${c_src}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/cython
-    COMMAND ${Python3_EXECUTABLE} -m cython -3 ${pyx} -o ${c_src}
+    OUTPUT ${CYTHON_OUT}/${name}.c ${CYTHON_OUT}/${name}.h
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CYTHON_OUT}
+    COMMAND ${Python3_EXECUTABLE} -m cython -3 ${pyx} -o ${CYTHON_OUT}/${name}.c
     DEPENDS ${pyx}
     COMMENT "Cythonizing ${name}.pyx")
-  Python3_add_library(${name} MODULE WITH_SOABI ${c_src})
-  set_target_properties(${name} PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${KERNEL_DIR})
-endfunction()
+  list(APPEND kernel_sources ${CYTHON_OUT}/${name}.c)
+  string(APPEND kernel_includes "#include \"${name}.h\"\n")
+  string(APPEND kernel_entries " X(${name})")
+endforeach()
 
-add_cython_kernel(add)
-add_cython_kernel(sub)
+file(CONFIGURE OUTPUT ${CYTHON_OUT}/kernels.h CONTENT
+"#pragma once
+// Lets several Cython public headers be included in one translation unit.
+#ifndef CYTHON_EXTERN_C
+#  ifdef __cplusplus
+#    define CYTHON_EXTERN_C extern \"C\"
+#  else
+#    define CYTHON_EXTERN_C extern
+#  endif
+#endif
+${kernel_includes}
+#define PYSIM_KERNELS(X)${kernel_entries}
+")
 
-add_executable(pysim src/main.cpp)
+add_executable(pysim src/main.cpp ${kernel_sources})
+target_include_directories(pysim PRIVATE ${CYTHON_OUT})
 target_link_libraries(pysim PRIVATE Python3::Python)
-target_compile_definitions(pysim PRIVATE PYSIM_KERNEL_DIR="${KERNEL_DIR}")
-add_dependencies(pysim add sub)
+set_property(TARGET pysim PROPERTY INTERPROCEDURAL_OPTIMIZATION ${PYSIM_LTO})
