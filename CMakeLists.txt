@@ -66,3 +66,11 @@ add_executable(pysim src/main.cpp ${kernel_sources})
 target_include_directories(pysim PRIVATE ${CYTHON_OUT})
 target_link_libraries(pysim PRIVATE Python3::Python)
 set_property(TARGET pysim PROPERTY INTERPROCEDURAL_OPTIMIZATION ${PYSIM_LTO})
+
+# numbasim: same program, but kernels are numba cfuncs in numba_kernels/*.py,
+# JIT-compiled when the program starts. numba is needed only at runtime.
+add_executable(numbasim src/numbasim.cpp)
+target_link_libraries(numbasim PRIVATE Python3::Python)
+target_compile_definitions(numbasim PRIVATE
+  NUMBASIM_PYTHON="${Python3_EXECUTABLE}"
+  NUMBASIM_KERNEL_DIR="${CMAKE_SOURCE_DIR}/numba_kernels")

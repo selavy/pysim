@@ -13,14 +13,25 @@
 
 namespace {
 
-using Runner = long long (*)(const std::vector<long long>&, const std::vector<long long>&);
+using Callback = void (*)(void*);
+using KernelFn = long long (*)(long long, long long, Callback, void*);
+using Runner = long long (*)(const std::vector<long long>&, const std::vector<long long>&,
+                             unsigned long long& callbacks);
+
+// Kernels call this whenever a is even; ctx points at the callback counter.
+void count_callback(void* ctx) { ++*static_cast<unsigned long long*>(ctx); }
 
 // One instantiation per kernel, so each call site is a direct call that the
 // optimizer can inline.
-template <long long (*Kernel)(long long, long long)>
-long long run(const std::vector<long long>& a, const std::vector<long long>& b) {
+template <KernelFn Kernel>
+long long run(const std::vector<long long>& a, const std::vector<long long>& b,
+              unsigned long long& callbacks) {
+    // Counting into a local lets the compiler keep it in a register; through the
+    // reference it can't rule out aliasing with the input vectors.
+    unsigned long long count = 0;
     long long total = 0;
-    for (std::size_t i = 0; i < a.size(); ++i) total += Kernel(a[i], b[i]);
+    for (std::size_t i = 0; i < a.size(); ++i) total += Kernel(a[i], b[i], count_callback, &count);
+    callbacks += count;
     return total;
 }
 
@@ -97,8 +108,10 @@ int main(int argc, char** argv) {
     print_list("a", a);
     print_list("b", b);
 
-    const long long result = kernel->run(a, b);
+    unsigned long long callbacks = 0;
+    const long long result = kernel->run(a, b, callbacks);
     printf("result = %lld\n", result);
+    printf("callbacks = %llu\n", callbacks);
 
     Py_Finalize();
     return 0;
